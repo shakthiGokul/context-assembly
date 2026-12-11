@@ -1,0 +1,139 @@
+# =====================================================================
+# Command cheat-sheet (run from the repo root; `uv run` needs no venv activation)
+# =====================================================================
+#
+# First-time setup (once per clone)
+#   uv sync                              # create .venv (Python 3.12) + install all dependencies
+#   uv run pre-commit install            # install git hooks: pre-commit + commit-msg
+#
+# Commit
+#   git add <files>
+#   git commit -m "feat(registry): load signal definitions"
+#       -> hooks run: file checks, uv lock check, ruff lint, ruff format, mypy, commit-message check
+#   uv run cz commit                     # alternative: build the message from prompts
+#   Message format: <type>(<optional scope>): <description>
+#     types: feat fix docs style refactor perf test build ci chore revert
+#   If a hook fails: fix the issue. If Ruff auto-fixed or reformatted files,
+#   `git add` them again, then re-run the same `git commit`.
+#
+# Lint and format (Ruff)
+#   uv run ruff check .                  # report lint issues
+#   uv run ruff check --fix .            # report + auto-fix safe issues
+#   uv run ruff format .                 # format all code
+#   uv run ruff format --check .         # only check formatting (no changes)
+#
+# Type check (mypy, strict, with the Pydantic plugin)
+#   uv run mypy                          # checks the paths in [tool.mypy] files
+#
+# All checks at once (same as the git hooks, on every file)
+#   uv run pre-commit run --all-files
+#
+# Tests (pytest)
+#   uv run pytest                        # all tests (exit code 5 = no tests found yet)
+#   uv run pytest -k <name>              # only tests whose name matches
+#
+# Dependencies (always commit pyproject.toml and uv.lock together)
+#   uv add <package>                     # runtime dependency
+#   uv add --dev <package>               # dev-only tool
+#   uv remove <package>
+#   uv lock --upgrade                    # move every package to its newest allowed version
+#   uv run pre-commit autoupdate         # newest pre-commit-hooks release (other hooks follow uv.lock)
+#
+# Run the service (planned: works once cli.py defines main())
+#   uv run context-assembly validate | trace --transition-id TRN-000021 | run-once | run
+# =====================================================================
+
+[project]
+name = "context-assembly"
+version = "0.1.0"
+description = "Publishes OrderReadyForPickup signals to Kafka from Databricks order status changes."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "confluent-kafka>=2.16.2",
+    "databricks-sql-connector>=4.11.0",
+    "prometheus-client>=0.26.0",
+    "pydantic>=2",
+    "pydantic-settings>=2.16.4",
+    "pyyaml>=6.0.4",
+]
+
+[project.scripts]
+context-assembly = "context_assembly.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "commitizen>=4.20.1",
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+    "types-pyyaml>=6.0.12.20261206",
+]
+
+# ---------------------------------------------------------------- pytest
+# Run: uv run pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+
+# ---------------------------------------------------------------- ruff (lint + format)
+# Run: uv run ruff check --fix .   then   uv run ruff format .
+# Target Python version is read from requires-python.
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle errors and warnings
+    "F",       # pyflakes: unused imports/variables, undefined names
+    "I",       # isort: import order
+    "N",       # pep8-naming
+    "UP",      # pyupgrade: modern syntax for the target Python
+    "B",       # flake8-bugbear: likely bugs
+    "S",       # flake8-bandit: security (e.g. S608 SQL built from strings)
+    "BLE",     # blind `except Exception`
+    "DTZ",     # naive datetimes (all timestamps here are UTC)
+    "C4",      # comprehensions
+    "SIM",     # simplifications
+    "PT",      # pytest style
+    "T20",     # print() left in code
+    "RUF",     # ruff-specific rules
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]  # assert is how pytest works
+
+[tool.ruff.format]
+docstring-code-format = true
+
+# ---------------------------------------------------------------- mypy (static types)
+# Run: uv run mypy
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]  # add "tests" once test files exist (mypy errors on a folder with no .py files)
+strict = true
+warn_unreachable = true
+pretty = true
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+# ---------------------------------------------------------------- commitizen (commit messages)
+# Checked automatically by the commit-msg git hook.
+# Run: uv run cz commit                      (build a message from prompts)
+#      uv run cz check --message "<msg>"     (check a message without committing)
+[tool.commitizen]
+name = "cz_conventional_commits"
+version_provider = "pep621"
+tag_format = "v$version"
+major_version_zero = true

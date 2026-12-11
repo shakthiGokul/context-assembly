@@ -172,8 +172,10 @@ flowchart TB
 | 🟢 Ops | SQLite (local) / Delta table or Postgres (shared env) | Cursor, published-signal ledger, parked records | Survives restarts |
 | 🟢 Ops | JSON logging + prometheus-client | Logs and metrics | Standard, easy to scrape |
 | 🟢 Ops | pydantic-settings | Configuration from environment variables | Typed config |
+| 🟢 Ops | uv (`pyproject.toml`, `uv.lock`, `.python-version`) | Python version, virtual environment, dependencies | One tool; the lockfile gives the same installs on every machine |
 | 🟢 Ops | Docker Compose (Kafka in KRaft mode) | Local Kafka broker | One command for the demo |
 | Testing | pytest, fake Databricks reader, fake Kafka producer | Unit and scenario tests | No external services needed |
+| Code quality | Ruff, mypy, pre-commit, commitizen | Lint, format, type check, commit messages | See [Code quality](#code-quality) |
 
 **Why the SQL Connector and not PySpark:** the service is a small, long-running Python worker that reads a few new rows per cycle and holds a Kafka producer and a checkpoint. A SQL warehouse plus the connector does that without a Spark cluster. If volume grows to millions of rows per cycle, move the read to a Databricks job with PySpark or Delta Change Data Feed.
 
@@ -202,6 +204,10 @@ context-assembly/
 │   ├── architecture.mmd
 │   └── adding-a-signal.md
 ├── docker-compose.yml
+├── pyproject.toml            dependencies + context-assembly entry point
+├── uv.lock                   locked dependency versions (commit it)
+├── .python-version           Python 3.12 for local dev
+├── .pre-commit-config.yaml   git hooks: lint, format, type check, commit message
 └── .env.example
 ```
 
@@ -379,7 +385,7 @@ WHERE order_id IN ('ORD-1004', 'ORD-1001');
 - SQL warehouse: server hostname and HTTP path
 - Credentials: personal access token for local work; a service principal (OAuth machine-to-machine) for shared environments, with SELECT on the tables and ontology and permission to use the warehouse
 - The approved ontology version created in Databricks
-- Python 3.11+, Git, Docker Desktop
+- [uv](https://docs.astral.sh/uv/) (installs the pinned Python 3.12 if missing; the package supports Python 3.11+), Git, Docker Desktop
 - For shared environments: Kafka cluster, signal and dead-letter topics, produce permission, credentials, network access from the service to Databricks and Kafka
 - Confirmed with the ingestion team: the real source provides a stable `transition_id` and `ingested_at`
 - Agreed with consumer teams: they deduplicate on `signal_id`
@@ -410,16 +416,49 @@ Set through environment variables.
 Upload the sample data to Databricks first (see [Sample data and expected results](#sample-data-and-expected-results)).
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"       # (planned): no pyproject.toml yet
+uv sync                       # create .venv (Python 3.12), install dependencies + dev tools
+uv run pre-commit install     # once per clone: install the git hooks (see Code quality)
 cp .env.example .env          # fill in Databricks values (keys planned)
 docker compose up -d          # local Kafka (planned): docker-compose.yml is empty
-context-assembly validate     # (planned) check registry against the approved ontology
-context-assembly trace --transition-id TRN-000021   # (planned) dry run: SQL, row, rule, payload, key
-context-assembly run-once     # (planned) one poll cycle
-context-assembly run          # (planned) scheduled loop
-pytest                        # (planned) no tests yet
+uv run context-assembly validate     # (planned) check registry against the approved ontology
+uv run context-assembly trace --transition-id TRN-000021   # (planned) dry run: SQL, row, rule, payload, key
+uv run context-assembly run-once     # (planned) one poll cycle
+uv run context-assembly run          # (planned) scheduled loop
+uv run pytest                 # (planned) no tests yet
 ```
+
+`uv run` uses `.venv` without activating it. The `context-assembly` command is installed by `uv sync` but fails until `cli.py` defines `main()`.
+
+To add a dependency: `uv add <package>` (or `uv add --dev <package>` for dev tools). Commit `pyproject.toml` and `uv.lock` together.
+
+## Code quality
+
+Every commit runs these checks through git hooks managed by pre-commit. Tool versions are pinned in `uv.lock`; settings are in `pyproject.toml` and `.pre-commit-config.yaml`.
+
+| Check | Library | JS/TS equivalent | What it catches | When |
+|---|---|---|---|---|
+| Git hooks | [pre-commit](https://pre-commit.com/) | husky + lint-staged | Runs the checks below on staged files | Every commit |
+| Lint | [Ruff](https://docs.astral.sh/ruff/) (`ruff check`) | ESLint | Unused imports, import order, likely bugs, security issues (for example SQL built from strings), naive datetimes, stray `print()` | Every commit |
+| Format | Ruff (`ruff format`) | Prettier | Code style (Black-compatible, 100-character lines) | Every commit |
+| Type check | [mypy](https://mypy.readthedocs.io/) (strict) + Pydantic plugin | `tsc` | Missing type annotations, wrong argument types, unknown or wrongly typed Pydantic model fields | Every commit |
+| Commit message | [commitizen](https://commitizen-tools.github.io/commitizen/) | commitlint | Messages that do not follow Conventional Commits | Every commit (`commit-msg` hook) |
+| File hygiene | [pre-commit-hooks](https://github.com/pre-commit/pre-commit-hooks) | — | Trailing whitespace, missing final newline, invalid YAML/TOML/JSON, merge-conflict markers, files over 1 MB, private keys | Every commit |
+| Lockfile | `uv lock --check` | `npm ci` | `uv.lock` out of sync with `pyproject.toml` | Commits that change either file |
+
+```bash
+uv run pre-commit run --all-files   # every check on the whole repo
+uv run ruff check --fix .           # lint and auto-fix
+uv run ruff format .                # format
+uv run mypy                         # type check (paths from [tool.mypy] in pyproject.toml)
+uv run cz commit                    # write a Conventional Commit message interactively
+```
+
+**Commit messages** use the form `<type>(<optional scope>): <description>`. Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. Examples: `feat(registry): check relationships against the ontology`, `fix(publisher): keep checkpoint when a delivery fails`.
+
+Notes:
+
+- mypy checks `src/` only. Add `"tests"` to `files` under `[tool.mypy]` once test files exist (mypy errors on a folder with no `.py` files).
+- Hooks run locally and can be skipped with `git commit --no-verify`. CI is not set up yet.
 
 ## Adding a new signal
 
