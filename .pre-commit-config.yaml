@@ -1,0 +1,64 @@
+# Git hooks (the Python equivalent of husky). Install once per clone:
+#   uv run pre-commit install
+# Run on every file:
+#   uv run pre-commit run --all-files
+#
+# Ruff, mypy and commitizen run from the project's .venv through `uv run`,
+# so their versions come from uv.lock and match what CI and the IDE use.
+
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
+repos:
+  # File hygiene and safety checks
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      # uv.lock must match pyproject.toml
+      - id: uv-lock-check
+        name: uv lock --check
+        entry: uv lock --check
+        language: unsupported
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
+
+      # Lint (auto-fixes what it safely can, then fails so you can review)
+      - id: ruff-check
+        name: ruff check (lint)
+        entry: uv run ruff check --fix --exit-non-zero-on-fix
+        language: unsupported
+        types_or: [python, pyi]
+
+      # Format (Black-compatible)
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format
+        language: unsupported
+        types_or: [python, pyi]
+
+      # Static type check of the whole package (paths come from [tool.mypy] files)
+      - id: mypy
+        name: mypy (type check)
+        entry: uv run mypy
+        language: unsupported
+        types_or: [python, pyi]
+        pass_filenames: false
+
+      # Commit message must follow Conventional Commits (like commitlint)
+      - id: commitizen
+        name: commitizen (commit message)
+        entry: uv run cz check --allow-abort --commit-msg-file
+        language: unsupported
+        stages: [commit-msg]
