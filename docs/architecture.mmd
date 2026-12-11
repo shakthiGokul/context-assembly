@@ -1,0 +1,101 @@
+flowchart TB
+    subgraph UP["🩶 Upstream dependencies · out of scope"]
+        SRC["Event data source"]:::ext
+        ING["Ingestion<br/>Kafka topic → integration layer"]:::ext
+        EIMP["EIMP / CP3"]:::ext
+        subgraph DBX["Databricks · Unity Catalog"]
+            ONT["Approved AI-generated ontology<br/>versioned"]:::ext
+            T_HIST[("order_status_history")]:::ext
+            T_ORD[("orders")]:::ext
+            T_STORE[("stores")]:::ext
+        end
+    end
+
+    subgraph SCOPE["Signal scope · context-assembly service · Python"]
+        subgraph REG["🟣 Signal registry"]
+            YAML["Signal definitions<br/>YAML in Git"]:::reg
+            PYD["Pydantic validation<br/>+ ontology cross-check"]:::reg
+        end
+        subgraph SCHEDG["🟢 Scheduling"]
+            SCHED["Scheduler<br/>configurable poll interval"]:::ops
+        end
+        subgraph ASM["🔵 Context assembly"]
+            WORKER["Python worker<br/>one poll tick"]:::asm
+            QBUILD["SQL builder<br/>LEFT JOINs from ontology paths"]:::asm
+            DBCLIENT["Databricks reader<br/>SQL Connector · tables + ontology"]:::asm
+            RULE["Eligibility rule evaluator<br/>to_status = READY_FOR_PICKUP"]:::asm
+            PAYLOAD["Payload assembler<br/>Pydantic validation · parks missing context"]:::asm
+        end
+        subgraph PUB["🟠 Publication"]
+            PRODUCER["confluent-kafka producer<br/>idempotent · acks=all · key = order_id"]:::pub
+            DELIVERY["Delivery handler<br/>acks · retries · backoff"]:::pub
+        end
+        subgraph STATE["🟢 State and observability"]
+            CKPT[("Durable checkpoint<br/>cursor · published ledger · parked records")]:::ops
+            OBS["JSON logs + Prometheus metrics"]:::ops
+        end
+    end
+
+    subgraph INFRA["🩶 External infrastructure"]
+        KAFKA[["Kafka broker<br/>signals.order-ready-for-pickup.v1<br/>+ dead-letter topic"]]:::kafka
+    end
+
+    subgraph DOWN["🩶 Downstream consumers · out of scope"]
+        NOTIFY["Notification app<br/>alerts the customer"]:::ext
+        DASH["Store dashboard<br/>updates pickup queue"]:::ext
+    end
+
+    subgraph LEGEND["Legend"]
+        direction LR
+        LG1["🩶 External dependency"]:::ext
+        LG2["🟣 Signal registry"]:::reg
+        LG3["🔵 Context assembly"]:::asm
+        LG4["🟠 Publication"]:::pub
+        LG5["🟢 Operational support"]:::ops
+    end
+
+    SRC -->|emit events| ING
+    ING -->|land rows| T_HIST
+    EIMP -->|feed enterprise model| ONT
+
+    YAML -->|load definition| PYD
+    ONT -->|read approved ontology via Databricks reader| PYD
+    PYD -->|register validated signal| WORKER
+    SCHED -->|scheduled pull · no NRT trigger| WORKER
+
+    WORKER -->|load cursor| CKPT
+    WORKER -->|resolve relationship paths| QBUILD
+    QBUILD -->|run incremental SQL| DBCLIENT
+    T_HIST -->|read transitions| DBCLIENT
+    T_ORD -->|resolve order| DBCLIENT
+    T_STORE -->|resolve store| DBCLIENT
+    DBCLIENT -->|joined rows| RULE
+    RULE -->|eligible transitions| PAYLOAD
+    PAYLOAD -->|validated payload| PRODUCER
+    PRODUCER -->|publish signal| KAFKA
+    KAFKA -->|broker ack| DELIVERY
+    DELIVERY -->|save checkpoint after all acks| CKPT
+    DELIVERY -.->|emit logs and metrics| OBS
+    KAFKA -->|consume signal| NOTIFY
+    KAFKA -->|consume signal| DASH
+
+    DASH ~~~ LEGEND
+
+    classDef ext fill:#E5E7EB,stroke:#6B7280,color:#111827
+    classDef reg fill:#EDE9FE,stroke:#7C3AED,color:#2E1065
+    classDef asm fill:#DBEAFE,stroke:#2563EB,color:#0B1F4D
+    classDef pub fill:#FFEDD5,stroke:#EA580C,color:#431407
+    classDef ops fill:#DCFCE7,stroke:#16A34A,color:#052E16
+    classDef kafka fill:#E5E7EB,stroke:#EA580C,stroke-width:2px,stroke-dasharray:6 3,color:#111827
+
+    style UP fill:#F3F4F6,stroke:#6B7280
+    style DBX fill:#F9FAFB,stroke:#6B7280,stroke-dasharray:4 2
+    style SCOPE fill:#FFFFFF,stroke:#111827,stroke-width:2px
+    style SCHEDG fill:#F0FDF4,stroke:#16A34A
+    style REG fill:#F5F3FF,stroke:#7C3AED
+    style ASM fill:#EFF6FF,stroke:#2563EB
+    style PUB fill:#FFF7ED,stroke:#EA580C
+    style STATE fill:#F0FDF4,stroke:#16A34A
+    style INFRA fill:#F3F4F6,stroke:#6B7280
+    style DOWN fill:#F3F4F6,stroke:#6B7280
+    style LEGEND fill:#FFFFFF,stroke:#9CA3AF,stroke-dasharray:3 3
