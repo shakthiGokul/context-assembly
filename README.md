@@ -6,7 +6,7 @@ It pulls new order status changes from Databricks on a schedule, assembles the c
 
 "Just" means within one poll interval plus a short settling delay (for example 60 s + 30 s). This is a scheduled pull, not a near-real-time trigger.
 
-> **Status:** scaffold. The files under `src/context_assembly/`, the registry YAML, `.env.example`, `docker-compose.yml`, `docs/adding-a-signal.md` and `tests/fixtures/ontology_snapshot.json` exist but are still empty. This README describes the intended design. Items marked **(planned)** do not exist yet.
+> **Status:** scaffold. The files under `src/context_assembly/`, the registry YAML, `docker-compose.yml`, `docs/adding-a-signal.md` and `tests/fixtures/ontology_snapshot.json` exist but are still empty. This README describes the intended design. Items marked **(planned)** do not exist yet.
 
 ## Who uses the signal
 
@@ -392,24 +392,63 @@ WHERE order_id IN ('ORD-1004', 'ORD-1001');
 
 ## Configuration
 
-Set through environment variables.
+Set through environment variables, read with pydantic-settings. `.env.example` lists every key with its default; copy it to `.env` and fill it in. Never commit real secrets. Leave optional keys unset (commented out) rather than empty, so they stay unset instead of becoming empty strings. `config.py` does not read these keys yet (planned).
 
-| Variable | Example | Purpose |
+**Scheduling**
+
+| Variable | Default | Purpose |
 |---|---|---|
-| `POLL_INTERVAL_SECONDS` | `60` | Time between poll cycles |
-| `SETTLE_SECONDS` | `30` | Ignore rows newer than this, to skip in-flight writes |
-| `BATCH_SIZE` | `500` | Max rows per read |
-| `DATABRICKS_SERVER_HOSTNAME` | `adb-123.azuredatabricks.net` | Workspace host |
-| `DATABRICKS_HTTP_PATH` | `/sql/1.0/warehouses/abc123` | SQL warehouse path |
-| `DATABRICKS_TOKEN` | — | Local dev only |
-| `DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET` | — | Service principal for shared envs |
-| `DATABRICKS_CATALOG` / `DATABRICKS_SCHEMA` | `main` / `retail` | Where the tables live |
-| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Broker address |
-| `KAFKA_SECURITY_PROTOCOL`, `KAFKA_SASL_*` | — | Shared Kafka credentials |
-| `CHECKPOINT_DB_PATH` | `./.state/checkpoint.db` | Local checkpoint store |
-| `MISSING_CONTEXT_RETRY_HOURS` | `24` | How long to retry before dead-lettering |
+| `POLL_INTERVAL_SECONDS` | `60` | Time between poll cycles. Must be above 0 |
+| `SETTLE_SECONDS` | `30` | Ignore rows newer than this, to skip in-flight writes. 0 or more |
+| `BATCH_SIZE` | `500` | Max rows per read. 1 to 10,000 |
+| `MAX_BATCHES_PER_CYCLE` | `20` | Max batches read in one cycle |
+| `MAX_BACKOFF_SECONDS` | `300` | Upper limit on the backoff after a failed cycle |
 
-`.env.example` should list these keys with no real secrets. The file exists but is empty; adding the keys is (planned).
+**Source**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `SOURCE` | `databricks` | `databricks`, or `local` for the local stand-in |
+| `REGISTRY_DIR` | `registry/signals` | Folder of signal definition YAML files |
+
+**Databricks** (when `SOURCE=databricks`)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `DATABRICKS_SERVER_HOSTNAME` | unset (example `adb-123.azuredatabricks.net`) | Workspace host |
+| `DATABRICKS_HTTP_PATH` | unset (example `/sql/1.0/warehouses/abc123`) | SQL warehouse path |
+| `DATABRICKS_TOKEN` | unset, secret | Personal access token, local dev only |
+| `DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET` | unset; the client secret is a secret | Service principal for shared environments |
+| `DATABRICKS_CATALOG` / `DATABRICKS_SCHEMA` | `main` / `retail` | Where the tables live |
+| `ONTOLOGY_TABLE` | `main.ontology.ontology_versions` | Table holding the ontology versions |
+
+**Local stand-in** (when `SOURCE=local`)
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LOCAL_DATA_DIR` | `sample_data` | Folder of sample data files |
+| `LOCAL_DB_PATH` | `.state/local_source.db` | Local database that stands in for the Databricks tables |
+| `LOCAL_ONTOLOGY_PATH` | `tests/fixtures/ontology_snapshot.json` | Ontology snapshot used instead of `ONTOLOGY_TABLE` |
+
+**Kafka**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Broker address |
+| `KAFKA_CLIENT_ID` | `context-assembly` | Client ID sent to the broker |
+| `KAFKA_AUTH` | `plaintext` | `plaintext`, `msk_iam` or `sasl_scram` |
+| `AWS_REGION` | unset | For `KAFKA_AUTH=msk_iam` |
+| `KAFKA_SASL_USERNAME` / `KAFKA_SASL_PASSWORD` | unset; the password is a secret | For `KAFKA_AUTH=sasl_scram` |
+| `KAFKA_FLUSH_TIMEOUT_SECONDS` | `30` | Max wait for the producer to flush |
+
+**State and operations**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CHECKPOINT_DB_PATH` | `.state/checkpoint.db` | Local checkpoint store |
+| `PUBLISHED_RETENTION_DAYS` | `30` | How long published-signal ledger entries are kept for deduplication |
+| `METRICS_PORT` | `0` | Port for the Prometheus metrics endpoint. `0` turns it off |
+| `LOG_LEVEL` | `INFO` | Log level |
 
 ## Local setup and running
 
@@ -418,7 +457,7 @@ Upload the sample data to Databricks first (see [Sample data and expected result
 ```bash
 uv sync                       # create .venv (Python 3.12), install dependencies + dev tools
 uv run pre-commit install     # once per clone: install the git hooks (see Code quality)
-cp .env.example .env          # fill in Databricks values (keys planned)
+cp .env.example .env          # fill in Databricks values
 docker compose up -d          # local Kafka (planned): docker-compose.yml is empty
 uv run context-assembly validate     # (planned) check registry against the approved ontology
 uv run context-assembly trace --transition-id TRN-000021   # (planned) dry run: SQL, row, rule, payload, key
