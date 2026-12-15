@@ -186,6 +186,7 @@ context-assembly/
 ├── registry/signals/order_ready_for_pickup.v1.yaml  🟣 signal definition, names the ontology version
 ├── sample_data/                   Excel files for local dev (see Sample data below)
 ├── src/context_assembly/
+│   ├── config.py             🟢 settings from env vars + .env.<APP_ENV>
 │   ├── registry.py           🟣 load + validate definitions
 │   ├── databricks_reader.py  🔵 reads tables + approved ontology
 │   ├── query.py              🔵 builds incremental SQL with LEFT JOINs
@@ -208,7 +209,7 @@ context-assembly/
 ├── uv.lock                   locked dependency versions (commit it)
 ├── .python-version           Python 3.12 for local dev
 ├── .pre-commit-config.yaml   git hooks: lint, format, type check, commit message
-└── .env.example
+└── .env.example              every setting with its default; copy to .env.dev
 ```
 
 `databricks_reader.py` exposes three methods: `read_ontology(version)`, `read_transitions(cursor, batch_size)` and `read_by_ids(transition_ids)` (for parked rows). It is the only file that talks to Databricks, so tests replace just this one class.
@@ -392,7 +393,18 @@ WHERE order_id IN ('ORD-1004', 'ORD-1001');
 
 ## Configuration
 
-Set through environment variables, read with pydantic-settings. `.env.example` lists every key with its default; copy it to `.env` and fill it in. Never commit real secrets. Leave optional keys unset (commented out) rather than empty, so they stay unset instead of becoming empty strings. `config.py` does not read these keys yet (planned).
+Read by `Settings()` in [config.py](src/context_assembly/config.py) with pydantic-settings. `.env.example` lists every key with its default; copy it to `.env.<APP_ENV>` (`.env.dev` by default) and fill it in. Never commit real secrets: git ignores every `.env.*` file except `.env.example`.
+
+- **Priority**, highest first: real environment variables, the `.env.<APP_ENV>` file, then the defaults below. A missing env file is not an error.
+- **Optional keys:** leave them commented out or empty; an empty value (`KEY=`) counts as unset.
+- **Checked at startup:** types, the ranges below, the allowed values, and the keys each choice needs (for example `SOURCE=databricks` needs the hostname, HTTP path and exactly one credential). An unknown key in the env file is an error, so typos are caught. Keys are case-sensitive (upper case).
+- **Secrets** (`DATABRICKS_TOKEN`, `DATABRICKS_CLIENT_SECRET`, `KAFKA_SASL_PASSWORD`) are hidden in logs and reprs; read them with `.get_secret_value()`.
+
+**Environment**
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_ENV` | `dev` | Picks the env file `.env.<APP_ENV>`. Set it in the shell, not in the file. Allowed: `dev` |
 
 **Scheduling**
 
@@ -401,8 +413,8 @@ Set through environment variables, read with pydantic-settings. `.env.example` l
 | `POLL_INTERVAL_SECONDS` | `60` | Time between poll cycles. Must be above 0 |
 | `SETTLE_SECONDS` | `30` | Ignore rows newer than this, to skip in-flight writes. 0 or more |
 | `BATCH_SIZE` | `500` | Max rows per read. 1 to 10,000 |
-| `MAX_BATCHES_PER_CYCLE` | `20` | Max batches read in one cycle |
-| `MAX_BACKOFF_SECONDS` | `300` | Upper limit on the backoff after a failed cycle |
+| `MAX_BATCHES_PER_CYCLE` | `20` | Max batches read in one cycle. 1 or more |
+| `MAX_BACKOFF_SECONDS` | `300` | Upper limit on the backoff after a failed cycle. Must be above 0 |
 
 **Source**
 
@@ -417,7 +429,7 @@ Set through environment variables, read with pydantic-settings. `.env.example` l
 |---|---|---|
 | `DATABRICKS_SERVER_HOSTNAME` | unset (example `adb-123.azuredatabricks.net`) | Workspace host |
 | `DATABRICKS_HTTP_PATH` | unset (example `/sql/1.0/warehouses/abc123`) | SQL warehouse path |
-| `DATABRICKS_TOKEN` | unset, secret | Personal access token, local dev only |
+| `DATABRICKS_TOKEN` | unset, secret | Personal access token, local dev only. Set this or the service principal, not both |
 | `DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET` | unset; the client secret is a secret | Service principal for shared environments |
 | `DATABRICKS_CATALOG` / `DATABRICKS_SCHEMA` | `main` / `retail` | Where the tables live |
 | `ONTOLOGY_TABLE` | `main.ontology.ontology_versions` | Table holding the ontology versions |
@@ -439,16 +451,16 @@ Set through environment variables, read with pydantic-settings. `.env.example` l
 | `KAFKA_AUTH` | `plaintext` | `plaintext`, `msk_iam` or `sasl_scram` |
 | `AWS_REGION` | unset | For `KAFKA_AUTH=msk_iam` |
 | `KAFKA_SASL_USERNAME` / `KAFKA_SASL_PASSWORD` | unset; the password is a secret | For `KAFKA_AUTH=sasl_scram` |
-| `KAFKA_FLUSH_TIMEOUT_SECONDS` | `30` | Max wait for the producer to flush |
+| `KAFKA_FLUSH_TIMEOUT_SECONDS` | `30` | Max wait for the producer to flush. Must be above 0 |
 
 **State and operations**
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `CHECKPOINT_DB_PATH` | `.state/checkpoint.db` | Local checkpoint store |
-| `PUBLISHED_RETENTION_DAYS` | `30` | How long published-signal ledger entries are kept for deduplication |
-| `METRICS_PORT` | `0` | Port for the Prometheus metrics endpoint. `0` turns it off |
-| `LOG_LEVEL` | `INFO` | Log level |
+| `PUBLISHED_RETENTION_DAYS` | `30` | Days published-signal ledger entries are kept for deduplication. 1 or more |
+| `METRICS_PORT` | `0` | Port for the Prometheus metrics endpoint, 0 to 65535. `0` turns it off |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
 
 ## Local setup and running
 
@@ -457,7 +469,7 @@ Upload the sample data to Databricks first (see [Sample data and expected result
 ```bash
 uv sync                       # create .venv (Python 3.12), install dependencies + dev tools
 uv run pre-commit install     # once per clone: install the git hooks (see Code quality)
-cp .env.example .env          # fill in Databricks values
+cp .env.example .env.dev      # fill in Databricks values (file name follows APP_ENV, default dev)
 docker compose up -d          # local Kafka (planned): docker-compose.yml is empty
 uv run context-assembly validate     # (planned) check registry against the approved ontology
 uv run context-assembly trace --transition-id TRN-000021   # (planned) dry run: SQL, row, rule, payload, key

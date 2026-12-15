@@ -1,0 +1,13 @@
+#-----------1.Identity Version-------------#
+signal: OrderReadyForPickup
+definition_version: 1.0.0
+enabled: true
+ontology_version: 1.0.0
+payload_schema_version: 1.0.0
+
+#-----------2.where this data is coming-----#
+source_entity: order_status_history
+cursor:
+  column: ingested_at
+  tiebreaker: transition_id
+event_time_field: changed_at
