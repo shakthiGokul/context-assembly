@@ -1,13 +1,115 @@
-#-----------1.Identity Version-------------#
+# Signal definition: OrderReadyForPickup
+# Answers: which order just became ready for pickup (or stopped being ready), at which store, and when?
+# Sections follow the three stages: Read changes -> Detect transitions -> Assemble payload.
+
+# --- Identity and versions ---
 signal: OrderReadyForPickup
 definition_version: 1.0.0
 enabled: true
 ontology_version: 1.0.0
 payload_schema_version: 1.0.0
 
-#-----------2.where this data is coming-----#
-source_entity: order_status_history
-cursor:
-  column: ingested_at
-  tiebreaker: transition_id
-event_time_field: changed_at
+# --- Relationships used below (names must match the approved Databricks ontology) ---
+required_relationships:
+  - order_status_history.order   # status change -> its order
+  - orders.pickup_store          # order -> its pickup store
+  - orders.customer              # order -> its customer (consent only)
+
+# --- Stage 1: Read changes ---
+read:
+  source_entity: order_status_history
+  watermark:
+    mode: ingested_at            # switch to commit_version once Change Data Feed is enabled
+    column: ingested_at
+    tiebreaker: transition_id
+  pin_snapshot: true             # read every table as of the versions pinned at cycle start
+  dedupe_key: transition_id      # keep one row per transition within a batch
+  event_time_field: changed_at   # business time of the change -> message event_time
+
+# --- Stage 2: Detect transitions ---
+transitions:
+  state_key: order.order_id      # published state is kept per order
+  status_field: to_status
+  previous_status_field: from_status
+  # Allowed status changes. Anything else is an odd move.
+  initial: [CREATED]
+  allowed:
+    CREATED: [CONFIRMED, CANCELLED]
+    CONFIRMED: [PACKED, CANCELLED]
+    PACKED: [READY_FOR_PICKUP, SHIPPED, CANCELLED]
+    READY_FOR_PICKUP: [PACKED, PICKED_UP, CANCELLED]
+    PICKED_UP: []
+    SHIPPED: []
+    CANCELLED: []
+  on_odd_move: dead_letter
+  # Map to signal: first matching action wins; no match = no signal.
+  actions:
+    - action: READY
+      rule:
+        all:
+          - field: to_status
+            op: eq
+            value: READY_FOR_PICKUP
+          - field: from_status
+            op: ne
+            value: READY_FOR_PICKUP
+    - action: COLLECTED
+      requires_published: READY  # only if consumers were told it was ready
+      rule:
+        all:
+          - field: from_status
+            op: eq
+            value: READY_FOR_PICKUP
+          - field: to_status
+            op: eq
+            value: PICKED_UP
+    - action: WITHDRAWN
+      requires_published: READY
+      rule:
+        all:
+          - field: from_status
+            op: eq
+            value: READY_FOR_PICKUP
+          - field: to_status
+            op: in
+            value: [PACKED, CANCELLED]
+
+# --- Stage 3: Assemble payload ---
+consent:
+  field: notification_allowed
+  from: order.customer.notification_opt_in
+  when_missing: false            # unknown consent = do not notify
+
+# Only these fields leave the service (minimization). The service also adds
+# `action` and `notification_allowed`, then stamps signal_id, versions,
+# event_time and snapshot versions in the envelope.
+output_fields:
+  order_id:
+    from: order.order_id
+    type: string
+    required: true
+  pickup_store_id:
+    from: order.pickup_store.store_id
+    type: string
+    required: true
+  store_name:
+    from: order.pickup_store.store_name
+    type: string
+    required: true
+  status_changed_at:
+    from: changed_at
+    type: timestamp
+    required: true
+
+destination:
+  topic: signals.order-ready-for-pickup.v1
+  key: order.order_id
+
+on_missing_context:
+  action: park_and_retry
+  retry_window_hours: 24
+  then: dead_letter
+  dead_letter_topic: signals.dead-letter.v1
+
+published_state:
+  retention_days: 30
